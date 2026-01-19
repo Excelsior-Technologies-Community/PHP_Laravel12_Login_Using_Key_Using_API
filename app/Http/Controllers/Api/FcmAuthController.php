@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Hash;
 
 class FcmAuthController extends Controller
 {
-    // REGISTER API
+    
 
 public function register(Request $request)
 {
