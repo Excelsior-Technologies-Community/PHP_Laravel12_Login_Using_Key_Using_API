@@ -1,59 +1,227 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# PHP_Laravel12_Login_Using_Key_Using_API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+# Step 1: Install Laravel 12 Create Project 
+Run command 
+```php
+Composer create –project laravel/laravel your folder name “^12.0”
+```
+# Step 2: Setup Database for .env file 
+```php
+ DB_CONNECTION=mysql
+ DB_HOST=127.0.0.1
+ DB_PORT=3306
+ DB_DATABASE=your database name 
+ DB_USERNAME=root
+ DB_PASSWORD=
+```
+# Create Login Using Key Using API
+# Step 3: Create Migration File For Table Create 
+```php
+php artisan make:model KeyAuth –m
+```
+```php
+<?php
 
-## About Laravel
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up()
+{
+    Schema::create('fcmauths', function (Blueprint $table) {
+        $table->id();
+        $table->string('name');
+        $table->string('email')->unique();
+        $table->string('login_key');      // Manual 4 digit PIN
+        $table->string('fcm_token')->nullable(); // Auto Generate
+        $table->timestamps();
+    });
+}
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('fcm_auths');
+    }
+};
+```
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+# Now Run Migration
+```php
+php artisan migrate
+```
+# Step 4: Create Model
+```php
+<?php
 
-## Learning Laravel
+namespace App\Models;
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+use Illuminate\Database\Eloquent\Model;
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+class FcmAuth extends Model
+{
+    protected $fillable = [
+        'name',
+        'email',
+        'login_key',
+        'fcm_token',
+    ];
 
-## Laravel Sponsors
+    protected $table = 'fcmauths';
+}
+```
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
 
-### Premium Partners
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+# Step 5: Create Controller for store register and login and logout method
+```php
+php artisan make:controller Api/AuthController
+```
+```php
+<?php
 
-## Contributing
+namespace App\Http\Controllers\Api;
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+use App\Http\Controllers\Controller;
+use App\Models\FcmAuth;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Hash;
 
-## Code of Conduct
+class FcmAuthController extends Controller
+{
+    // REGISTER API
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+public function register(Request $request)
+{
+    $request->validate([
+        'name'      => 'required',
+        'email'     => 'required|email|unique:fcmauths,email',
+        'login_key' => 'required|min:4|max:4'
+    ]);
 
-## Security Vulnerabilities
+    // Auto-generate FCM token
+    $fcmToken = Str::random(40);
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+    $user = FcmAuth::create([
+        'name'      => $request->name,
+        'email'     => $request->email,
+        'login_key' => Hash::make($request->login_key),   // 👈 HASH HERE!
+        'fcm_token' => $fcmToken,
+    ]);
 
-## License
+    return response()->json([
+        'status' => true,
+        'message' => 'User Registered Successfully',
+        'data' => $user
+    ]);
+}
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+    // LOGIN API (login_key + fcm_token required)
+  public function login(Request $request)
+{
+    $request->validate([
+        'login_key' => 'required|min:4|max:4',
+        'fcm_token' => 'required'
+    ]);
+
+    // Find user by FCM token
+    $user = FcmAuth::where('fcm_token', $request->fcm_token)->first();
+
+    if (!$user) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Invalid FCM Token'
+        ], 401);
+    }
+
+    // Compare plain login key with hashed one
+    if (!Hash::check($request->login_key, $user->login_key)) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Invalid Login Key'
+        ], 401);
+    }
+
+    return response()->json([
+        'status' => true,
+        'message' => 'Login Successful',
+        'user' => $user
+    ]);
+}
+
+}
+```
+
+# Step 6: Create Routes for api.php file
+```php
+<?php
+
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\FcmAuthController;
+
+/*
+|--------------------------------------------------------------------------
+| API Routes
+|--------------------------------------------------------------------------
+|
+| Yaha aap sari API based routes define karoge.
+| Yeh routes automatically "api/" prefix ke sath load hote hain.
+|
+*/
+
+Route::post('/register', [FcmAuthController::class, 'register']);
+Route::post('/login', [FcmAuthController::class, 'login']);
+
+```
+
+# Now Run Project in terminal
+```php
+php artisan serve
+```
+# Create Registration Method:
+# Open Postman and Select POST method 
+```php
+http://127.0.0.1:8000/api/register
+```
+ <img width="628" height="101" alt="image" src="https://github.com/user-attachments/assets/0d6487e1-d5ac-4f23-b498-89bf63e93099" />
+
+# Select  Body-raw-json
+<img width="628" height="157" alt="image" src="https://github.com/user-attachments/assets/3922899f-f590-465e-8cb3-b40ca9e70b2f" />
+
+# Click Send Button 
+ 
+ <img width="979" height="553" alt="image" src="https://github.com/user-attachments/assets/29739cd4-e22d-4c06-bba4-dabfee44e41d" />
+ <img width="979" height="220" alt="image" src="https://github.com/user-attachments/assets/1e95b8bf-606a-4837-8557-676201f34c87" />
+
+
+# After Successful Register then Now Login Method:
+# Select POST method 
+```php
+http://127.0.0.1:8000/api/login
+```
+<img width="628" height="78" alt="image" src="https://github.com/user-attachments/assets/0d8f8a18-559b-46fd-9423-66b521781699" />
+
+ 
+# Select  Body-raw-json and paste your login key and fcm token and click send button then success login:
+ <img width="628" height="151" alt="image" src="https://github.com/user-attachments/assets/b3dc93d7-d619-4cbb-baa1-f05ce0c74d72" />
+
+# Click Send Button 
+ <img width="628" height="326" alt="image" src="https://github.com/user-attachments/assets/a29f95fd-a67f-4cd8-af2f-9e9dceb08413" />
+
+# Above this image is successful login page 
+
+
+
+
+
+
+
+
