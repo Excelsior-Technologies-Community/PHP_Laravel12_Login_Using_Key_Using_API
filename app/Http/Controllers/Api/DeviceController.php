@@ -3,29 +3,41 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\DeviceToken;
-use App\Models\FcmAuth;
 use Illuminate\Http\Request;
 
 class DeviceController extends ApiController
 {
+    /**
+     * GET ALL DEVICES
+     */
     public function index(Request $request)
     {
         $user = $this->authenticate($request);
+
         if ($user instanceof \Illuminate\Http\JsonResponse) {
             return $user;
         }
 
-        $devices = DeviceToken::where('user_id', $user->id)->get();
+        $devices = DeviceToken::where(
+            'user_id',
+            $user->id
+        )
+            ->orderByDesc('last_used_at')
+            ->get();
 
         return response()->json([
             'status' => true,
-            'data' => $devices
+            'data' => $devices,
         ]);
     }
 
+    /**
+     * ADD DEVICE
+     */
     public function store(Request $request)
     {
         $user = $this->authenticate($request);
+
         if ($user instanceof \Illuminate\Http\JsonResponse) {
             return $user;
         }
@@ -45,18 +57,27 @@ class DeviceController extends ApiController
             'last_used_at' => now(),
         ]);
 
-        $this->logActivity($user->id, 'device_added', $request, $deviceToken->id);
+        $this->logActivity(
+            $user->id,
+            'device_added',
+            $request,
+            $deviceToken->id
+        );
 
         return response()->json([
             'status' => true,
             'message' => 'Device added successfully',
-            'data' => $deviceToken
+            'data' => $deviceToken,
         ]);
     }
 
+    /**
+     * REMOVE DEVICE
+     */
     public function destroy(Request $request, $id)
     {
         $user = $this->authenticate($request);
+
         if ($user instanceof \Illuminate\Http\JsonResponse) {
             return $user;
         }
@@ -68,17 +89,76 @@ class DeviceController extends ApiController
         if (!$deviceToken) {
             return response()->json([
                 'status' => false,
-                'message' => 'Device not found'
+                'message' => 'Device not found',
             ], 404);
         }
 
-        $deviceToken->update(['is_active' => false]);
+        $deviceToken->update([
+            'is_active' => false,
+        ]);
 
-        $this->logActivity($user->id, 'device_removed', $request, $id);
+        $this->logActivity(
+            $user->id,
+            'device_removed',
+            $request,
+            $deviceToken->id
+        );
 
         return response()->json([
             'status' => true,
-            'message' => 'Device removed successfully'
+            'message' => 'Device removed successfully',
+        ]);
+    }
+
+    /**
+     * ACTIVATE / DEACTIVATE DEVICE
+     */
+    public function toggleStatus(Request $request, $id)
+    {
+        $user = $this->authenticate($request);
+
+        if ($user instanceof \Illuminate\Http\JsonResponse) {
+            return $user;
+        }
+
+        $deviceToken = DeviceToken::where('id', $id)
+            ->where('user_id', $user->id)
+            ->first();
+
+        if (!$deviceToken) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Device not found.',
+            ], 404);
+        }
+
+        $deviceToken->update([
+            'is_active' => !$deviceToken->is_active,
+        ]);
+
+        $status = $deviceToken->is_active
+            ? 'activated'
+            : 'deactivated';
+
+        $this->logActivity(
+            $user->id,
+            'device_status_changed',
+            $request,
+            $deviceToken->id,
+            [
+                'new_status' => $status,
+            ]
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => "Device {$status} successfully.",
+            'data' => [
+                'device_id' => $deviceToken->id,
+                'is_active' => $deviceToken->is_active,
+                'device_name' => $deviceToken->device_name,
+                'device_type' => $deviceToken->device_type,
+            ],
         ]);
     }
 }
