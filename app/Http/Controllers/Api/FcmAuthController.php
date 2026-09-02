@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Models\FcmAuth;
 use App\Models\DeviceToken;
+use App\Models\ActivityLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Hash;
@@ -23,7 +24,6 @@ class FcmAuthController extends ApiController
             'device_type' => 'nullable|string|max:50',
         ]);
 
-        // Generate FCM token
         $fcmToken = Str::random(40);
 
         $user = FcmAuth::create([
@@ -35,7 +35,6 @@ class FcmAuthController extends ApiController
             'locked_until' => null,
         ]);
 
-        // Create primary device
         $deviceToken = DeviceToken::create([
             'user_id' => $user->id,
             'token' => $fcmToken,
@@ -64,9 +63,6 @@ class FcmAuthController extends ApiController
 
     /**
      * LOGIN API
-     *
-     * Maximum 3 failed attempts.
-     * Account is locked for 5 minutes after 3 failures.
      */
     public function login(Request $request)
     {
@@ -75,26 +71,17 @@ class FcmAuthController extends ApiController
             'fcm_token' => 'required|string',
         ]);
 
-        /*
-        |--------------------------------------------------------------------------
-        | Find device
-        |--------------------------------------------------------------------------
-        */
-
         $deviceToken = DeviceToken::where('token', $request->fcm_token)
             ->where('is_active', true)
             ->first();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Find user
-        |--------------------------------------------------------------------------
-        */
-
         if ($deviceToken) {
             $user = FcmAuth::find($deviceToken->user_id);
         } else {
-            $user = FcmAuth::where('fcm_token', $request->fcm_token)->first();
+            $user = FcmAuth::where(
+                'fcm_token',
+                $request->fcm_token
+            )->first();
         }
 
         if (!$user) {
@@ -132,11 +119,14 @@ class FcmAuthController extends ApiController
 
         /*
         |--------------------------------------------------------------------------
-        | Automatically unlock after lock period
+        | Automatically unlock
         |--------------------------------------------------------------------------
         */
 
-        if ($user->locked_until && now()->greaterThanOrEqualTo($user->locked_until)) {
+        if (
+            $user->locked_until &&
+            now()->greaterThanOrEqualTo($user->locked_until)
+        ) {
             $user->update([
                 'failed_login_attempts' => 0,
                 'locked_until' => null,
@@ -152,12 +142,6 @@ class FcmAuthController extends ApiController
         if (!Hash::check($request->login_key, $user->login_key)) {
 
             $attempts = $user->failed_login_attempts + 1;
-
-            /*
-            |--------------------------------------------------------------------------
-            | Lock account after 3 failed attempts
-            |--------------------------------------------------------------------------
-            */
 
             if ($attempts >= 3) {
 
@@ -184,12 +168,6 @@ class FcmAuthController extends ApiController
                     'retry_after_minutes' => 5,
                 ], 423);
             }
-
-            /*
-            |--------------------------------------------------------------------------
-            | Save failed attempt
-            |--------------------------------------------------------------------------
-            */
 
             $user->update([
                 'failed_login_attempts' => $attempts,
@@ -411,120 +389,287 @@ class FcmAuthController extends ApiController
         ]);
     }
 
- 
-/**
- * REFRESH FCM TOKEN API
- *
- * Automatically generates a new 40-character token.
- */
-public function refreshFcmToken(Request $request)
-{
-    // Authenticate using current token + login key
-    $user = $this->authenticate($request);
+    /**
+     * REFRESH FCM TOKEN API
+     */
+    public function refreshFcmToken(Request $request)
+    {
+        $user = $this->authenticate($request);
 
-    if ($user instanceof \Illuminate\Http\JsonResponse) {
-        return $user;
-    }
+        if ($user instanceof \Illuminate\Http\JsonResponse) {
+            return $user;
+        }
 
-    /*
-    |--------------------------------------------------------------------------
-    | Find current active device
-    |--------------------------------------------------------------------------
-    */
+        $deviceToken = DeviceToken::where('token', $request->fcm_token)
+            ->where('user_id', $user->id)
+            ->where('is_active', true)
+            ->first();
 
-    $deviceToken = DeviceToken::where('token', $request->fcm_token)
-        ->where('user_id', $user->id)
-        ->where('is_active', true)
-        ->first();
+        if (!$deviceToken) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Current device token not found.',
+            ], 404);
+        }
 
-    if (!$deviceToken) {
+        $oldToken = $deviceToken->token;
+
+        do {
+            $newToken = Str::random(40);
+        } while (
+            DeviceToken::where('token', $newToken)->exists()
+        );
+
+        $deviceToken->update([
+            'token' => $newToken,
+            'device_name' => $request->device_name
+                ?? $deviceToken->device_name,
+            'device_type' => $request->device_type
+                ?? $deviceToken->device_type,
+            'is_active' => true,
+            'last_used_at' => now(),
+        ]);
+
+        if ($user->fcm_token === $oldToken) {
+            $user->update([
+                'fcm_token' => $newToken,
+            ]);
+        }
+
+        $this->logActivity(
+            $user->id,
+            'fcm_token_refreshed',
+            $request,
+            $deviceToken->id,
+            [
+                'old_token' => substr($oldToken, 0, 8) . '********',
+                'new_token' => substr($newToken, 0, 8) . '********',
+            ]
+        );
+
         return response()->json([
-            'status' => false,
-            'message' => 'Current device token not found.',
-        ], 404);
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | Store old token
-    |--------------------------------------------------------------------------
-    */
-
-    $oldToken = $deviceToken->token;
-
-    /*
-    |--------------------------------------------------------------------------
-    | Generate NEW token automatically
-    |--------------------------------------------------------------------------
-    */
-
-    do {
-        $newToken = Str::random(40);
-    } while (
-        DeviceToken::where('token', $newToken)->exists()
-    );
-
-    /*
-    |--------------------------------------------------------------------------
-    | Update existing device
-    |--------------------------------------------------------------------------
-    */
-
-    $deviceToken->update([
-        'token' => $newToken,
-        'device_name' => $request->device_name
-            ?? $deviceToken->device_name,
-        'device_type' => $request->device_type
-            ?? $deviceToken->device_type,
-        'is_active' => true,
-        'last_used_at' => now(),
-    ]);
-
-    /*
-    |--------------------------------------------------------------------------
-    | Update user's primary FCM token
-    |--------------------------------------------------------------------------
-    */
-
-    if ($user->fcm_token === $oldToken) {
-        $user->update([
-            'fcm_token' => $newToken,
+            'status' => true,
+            'message' => 'New FCM token generated successfully.',
+            'data' => [
+                'device_id' => $deviceToken->id,
+                'new_fcm_token' => $newToken,
+                'device_name' => $deviceToken->device_name,
+                'device_type' => $deviceToken->device_type,
+                'last_used_at' => $deviceToken->last_used_at,
+            ],
         ]);
     }
 
     /*
     |--------------------------------------------------------------------------
-    | Activity Log
+    | NEW FUNCTIONALITY 1
+    |--------------------------------------------------------------------------
+    | REGENERATE LOGIN KEY
     |--------------------------------------------------------------------------
     */
 
-    $this->logActivity(
-        $user->id,
-        'fcm_token_refreshed',
-        $request,
-        $deviceToken->id,
-        [
-            'old_token' => substr($oldToken, 0, 8) . '********',
-            'new_token' => substr($newToken, 0, 8) . '********',
-        ]
-    );
+    public function regenerateLoginKey(Request $request)
+    {
+        $user = $this->authenticate($request);
+
+        if ($user instanceof \Illuminate\Http\JsonResponse) {
+            return $user;
+        }
+
+        $newLoginKey = str_pad(
+            random_int(0, 9999),
+            4,
+            '0',
+            STR_PAD_LEFT
+        );
+
+        $user->update([
+            'login_key' => Hash::make($newLoginKey),
+            'failed_login_attempts' => 0,
+            'locked_until' => null,
+        ]);
+
+        $this->logActivity(
+            $user->id,
+            'login_key_regenerated',
+            $request
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'New login key generated successfully.',
+            'login_key' => $newLoginKey,
+        ]);
+    }
 
     /*
     |--------------------------------------------------------------------------
-    | Response
+    | NEW FUNCTIONALITY 2
+    |--------------------------------------------------------------------------
+    | DELETE ACCOUNT
     |--------------------------------------------------------------------------
     */
 
-    return response()->json([
-        'status' => true,
-        'message' => 'New FCM token generated successfully.',
-        'data' => [
-            'device_id' => $deviceToken->id,
-            'new_fcm_token' => $newToken,
-            'device_name' => $deviceToken->device_name,
-            'device_type' => $deviceToken->device_type,
-            'last_used_at' => $deviceToken->last_used_at,
-        ],
-    ]);
-}
+    public function deleteAccount(Request $request)
+    {
+        $user = $this->authenticate($request);
+
+        if ($user instanceof \Illuminate\Http\JsonResponse) {
+            return $user;
+        }
+
+        /*
+        |----------------------------------------------------------------------
+        | Log before deleting the user
+        |----------------------------------------------------------------------
+        */
+
+        $this->logActivity(
+            $user->id,
+            'account_deleted',
+            $request,
+            null,
+            [
+                'email' => $user->email,
+            ]
+        );
+
+        /*
+        |----------------------------------------------------------------------
+        | Delete devices
+        |----------------------------------------------------------------------
+        */
+
+        DeviceToken::where('user_id', $user->id)->delete();
+
+        /*
+        |----------------------------------------------------------------------
+        | Delete activity logs
+        |----------------------------------------------------------------------
+        */
+
+        ActivityLog::where('user_id', $user->id)->delete();
+
+        /*
+        |----------------------------------------------------------------------
+        | Delete user
+        |----------------------------------------------------------------------
+        */
+
+        $user->delete();
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Account deleted successfully.',
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | NEW FUNCTIONALITY 3
+    |--------------------------------------------------------------------------
+    | LOGOUT FROM ALL DEVICES
+    |--------------------------------------------------------------------------
+    */
+
+    public function logoutAllDevices(Request $request)
+    {
+        $user = $this->authenticate($request);
+
+        if ($user instanceof \Illuminate\Http\JsonResponse) {
+            return $user;
+        }
+
+        $updatedDevices = DeviceToken::where('user_id', $user->id)
+            ->where('is_active', true)
+            ->update([
+                'is_active' => false,
+            ]);
+
+        $user->update([
+            'fcm_token' => null,
+        ]);
+
+        $this->logActivity(
+            $user->id,
+            'logout_all_devices',
+            $request,
+            null,
+            [
+                'devices_logged_out' => $updatedDevices,
+            ]
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Logged out from all devices successfully.',
+            'devices_logged_out' => $updatedDevices,
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | NEW FUNCTIONALITY 6
+    |--------------------------------------------------------------------------
+    | ACCOUNT STATISTICS
+    |--------------------------------------------------------------------------
+    */
+
+    public function accountStats(Request $request)
+    {
+        $user = $this->authenticate($request);
+
+        if ($user instanceof \Illuminate\Http\JsonResponse) {
+            return $user;
+        }
+
+        $totalDevices = DeviceToken::where(
+            'user_id',
+            $user->id
+        )->count();
+
+        $activeDevices = DeviceToken::where('user_id', $user->id)
+            ->where('is_active', true)
+            ->count();
+
+        $inactiveDevices = DeviceToken::where('user_id', $user->id)
+            ->where('is_active', false)
+            ->count();
+
+        $totalActivities = ActivityLog::where(
+            'user_id',
+            $user->id
+        )->count();
+
+        $failedLogins = ActivityLog::where('user_id', $user->id)
+            ->where('action', 'login_failed')
+            ->count();
+
+        $successfulLogins = ActivityLog::where('user_id', $user->id)
+            ->where('action', 'login')
+            ->count();
+
+        $this->logActivity(
+            $user->id,
+            'account_stats_view',
+            $request
+        );
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Account statistics fetched successfully.',
+            'data' => [
+                'user_id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'total_devices' => $totalDevices,
+                'active_devices' => $activeDevices,
+                'inactive_devices' => $inactiveDevices,
+                'total_activities' => $totalActivities,
+                'successful_logins' => $successfulLogins,
+                'failed_logins' => $failedLogins,
+                'account_created_at' => $user->created_at,
+            ],
+        ]);
+    }
 }
